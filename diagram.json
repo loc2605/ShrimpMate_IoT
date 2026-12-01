@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "author": "ShrimpMate",
+  "editor": "wokwi",
+  "parts": [
+    { "type": "wokwi-esp32-devkit-v1", "id": "esp", "top": 40, "left": 180, "attrs": {} },
+    { "type": "wokwi-servo", "id": "servo", "top": 150, "left": 900, "attrs": { "label": "Motor rải thức ăn" } },
+    { "type": "wokwi-dht22", "id": "dht", "top": -100, "left": 40, "attrs": {} },
+    { "type": "wokwi-potentiometer", "id": "pot_do", "top": -130, "left": 210, "attrs": { "label": "DO", "value": "614" } },
+    { "type": "wokwi-potentiometer", "id": "pot_ph", "top": -130, "left": 350, "attrs": { "label": "pH", "value": "602" } },
+    { "type": "wokwi-ds18b20", "id": "water_temp", "top": 100, "left": -30, "attrs": { "temperature": "29.0" } },
+    { "type": "wokwi-resistor", "id": "water_temp_pullup", "top": 60, "left": 35, "attrs": { "value": "4700" } },
+    { "type": "wokwi-potentiometer", "id": "pot_salinity", "top": -130, "left": 490, "attrs": { "label": "Độ mặn", "value": "460" } },
+    { "type": "wokwi-potentiometer", "id": "pot_nh3", "top": -130, "left": 630, "attrs": { "label": "NH3", "value": "0" } },
+    { "type": "wokwi-potentiometer", "id": "pot_turbidity_safe", "top": -130, "left": 770, "attrs": { "label": "Độ đục", "value": "0" } },
+    { "type": "wokwi-potentiometer", "id": "pot_tan", "top": -130, "left": 910, "attrs": { "label": "TAN", "value": "2048" } },
+    { "type": "wokwi-text", "id": "label_do", "top": -165, "left": 195, "attrs": { "text": "DO" } },
+    { "type": "wokwi-text", "id": "label_ph", "top": -165, "left": 335, "attrs": { "text": "pH" } },
+    { "type": "wokwi-text", "id": "label_salinity", "top": -165, "left": 475, "attrs": { "text": "ĐỘ MẶN" } },
+    { "type": "wokwi-text", "id": "label_nh3", "top": -165, "left": 615, "attrs": { "text": "NH3" } },
+    { "type": "wokwi-text", "id": "label_turbidity", "top": -165, "left": 755, "attrs": { "text": "ĐỘ ĐỤC" } },
+    { "type": "wokwi-text", "id": "label_tan", "top": -165, "left": 895, "attrs": { "text": "TAN" } },
+    { "type": "wokwi-lcd1602", "id": "lcd", "top": 280, "left": 360, "attrs": { "pins": "i2c" } },
+    { "type": "wokwi-pushbutton", "id": "stop_button", "top": 290, "left": 40, "attrs": { "color": "red", "label": "DỪNG KHẨN CẤP" } }
+  ],
+  "connections": [
+    [ "dht:VCC", "esp:3V3", "red", [ "v0" ] ],
+    [ "dht:GND", "esp:GND.1", "black", [ "v0" ] ],
+    [ "dht:SDA", "esp:D15", "green", [ "v0" ] ],
+
+    [ "pot_do:VCC", "esp:3V3", "red", [ "v0" ] ],
+    [ "pot_do:GND", "esp:GND.1", "black", [ "v0" ] ],
+    [ "pot_do:SIG", "esp:D34", "orange", [ "v0" ] ],
+
+    [ "pot_ph:VCC", "esp:3V3", "red", [ "v0" ] ],
+    [ "pot_ph:GND", "esp:GND.1", "black", [ "v0" ] ],
+    [ "pot_ph:SIG", "esp:D35", "yellow", [ "v0" ] ],
+
+    [ "water_temp:VCC", "esp:3V3", "red", [ "v0" ] ],
+    [ "water_temp:GND", "esp:GND.1", "black", [ "v0" ] ],
+    [ "water_temp:DQ", "esp:D27", "purple", [ "v0" ] ],
+    [ "water_temp:DQ", "water_temp_pullup:1", "purple", [ "v0" ] ],
+    [ "water_temp_pullup:2", "esp:3V3", "red", [ "v0" ] ],
+
+    [ "pot_salinity:VCC", "esp:3V3", "red", [ "v0" ] ],
+    [ "pot_salinity:GND", "esp:GND.1", "black", [ "v0" ] ],
+    [ "pot_salinity:SIG", "esp:D32", "cyan", [ "v0" ] ],
+
+    [ "pot_nh3:VCC", "esp:3V3", "red", [ "v0" ] ],
+    [ "pot_nh3:GND", "esp:GND.1", "black", [ "v0" ] ],
+    [ "pot_nh3:SIG", "esp:D33", "green", [ "v0" ] ],
+
+    [ "pot_turbidity_safe:VCC", "esp:3V3", "red", [ "v0" ] ],
+    [ "pot_turbidity_safe:GND", "esp:GND.1", "black", [ "v0" ] ],
+    [ "pot_turbidity_safe:SIG", "esp:VP", "purple", [ "v0" ] ],
+
+    [ "pot_tan:VCC", "esp:3V3", "red", [ "v0" ] ],
+    [ "pot_tan:GND", "esp:GND.1", "black", [ "v0" ] ],
+    [ "pot_tan:SIG", "esp:VN", "brown", [ "v0" ] ],
+
+    [ "servo:V+", "esp:VIN", "red", [ "v0" ] ],
+    [ "servo:GND", "esp:GND.2", "black", [ "v0" ] ],
+    [ "servo:PWM", "esp:D18", "blue", [ "v0" ] ],
+
+    [ "lcd:VCC", "esp:5V", "red", [ "v0" ] ],
+    [ "lcd:GND", "esp:GND.2", "black", [ "v0" ] ],
+    [ "lcd:SDA", "esp:D21", "green", [ "v0" ] ],
+    [ "lcd:SCL", "esp:D22", "blue", [ "v0" ] ],
+
+    [ "stop_button:1.l", "esp:GND.1", "black", [ "v0" ] ],
+    [ "stop_button:2.l", "esp:D4", "red", [ "v0" ] ],
+
+    [ "esp:TX0", "$serialMonitor:RX", "", [] ],
+    [ "esp:RX0", "$serialMonitor:TX", "", [] ]
+  ],
+  "serialMonitor": {
+    "display": "always",
+    "convertEol": true
+  }
+}
