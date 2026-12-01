@@ -13,8 +13,8 @@
 #include <time.h>
 
 // ------------------------ Cấu hình dự án ------------------------
-// Thay địa chỉ broker nếu máy chạy MQTT không truy cập được tại IP này.
-// Broker công cộng dùng thử: "broker.emqx.io" (không dùng cho dữ liệu thật).
+// MQTT broker local đang được Docker publish trên máy phát triển.
+// Wokwi hiện đã kết nối được tới IP adapter ảo này.
 constexpr char MQTT_SERVER[] = "172.26.16.1";
 constexpr uint16_t MQTT_PORT = 1883;
 constexpr char WIFI_SSID[] = "Wokwi-GUEST";
@@ -464,10 +464,6 @@ float readPotentiometer(uint8_t pin, float minValue, float maxValue) {
 }
 
 bool formatMeasuredAt(char *buffer, size_t bufferSize) {
-  if (!ntpTimeSynchronized) {
-    return false;
-  }
-
   const time_t now = time(nullptr);
   if (now < 1704067200) {
     return false;
