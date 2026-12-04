@@ -1,620 +1,307 @@
 #include <Arduino.h>
-#include <ArduinoJson.h>
-#include <DHT.h>
-#include <ESP32Servo.h>
-#include <LiquidCrystal_I2C.h>
-#include <OneWire.h>
-#include <PubSubClient.h>
+#include <Adafruit_ADS1X15.h>
+#include <RTClib.h>
 #include <DallasTemperature.h>
-#include <esp_sntp.h>
-#include <WiFi.h>
+#include <ESP32Servo.h>
+#include <OneWire.h>
 #include <Wire.h>
-#include <math.h>
-#include <time.h>
+#include <PubSubClient.h>
+#include <WiFi.h>
 
-// ------------------------ Cấu hình dự án ------------------------
-// MQTT broker local đang được Docker publish trên máy phát triển.
-// Wokwi hiện đã kết nối được tới IP adapter ảo này.
-constexpr char MQTT_SERVER[] = "172.26.16.1";
-constexpr uint16_t MQTT_PORT = 1883;
-constexpr char WIFI_SSID[] = "Wokwi-GUEST";
-constexpr char WIFI_PASSWORD[] = "";
-constexpr char DEVICE_UID[] = "DEV-FEEDER-001";
-constexpr char POND_ID[] = "208cf3b7-a60f-4c83-83b0-54d06fee3d97";
-constexpr char FIRMWARE_VERSION[] = "1.0.0";
-
-// ------------------------ Chân kết nối ------------------------
+// ShrimpMate - demo đúng với phần cứng đã mua.
+// ADS1115 và DS3231 dùng chung bus I2C: SDA=21, SCL=22.
+constexpr uint8_t I2C_SDA_PIN = 21;
+constexpr uint8_t I2C_SCL_PIN = 22;
+constexpr uint8_t ADS1115_ADDRESS = 0x48;
+constexpr uint8_t DS18B20_PIN = 4;
 constexpr uint8_t SERVO_PIN = 18;
-constexpr uint8_t DHT_PIN = 15;
-constexpr uint8_t DO_PIN = 34;
-constexpr uint8_t PH_PIN = 35;
-constexpr uint8_t SALINITY_PIN = 32;
-constexpr uint8_t AMMONIA_PIN = 33;
-// GPIO36 (VP trên sơ đồ Wokwi ESP32 DevKit V1) là ngõ vào ADC.
-constexpr uint8_t TURBIDITY_PIN = 36;
-// GPIO39 (VN) là ngõ vào ADC còn trống trên sơ đồ Wokwi.
-constexpr uint8_t TAN_PIN = 39;
-constexpr float SIMULATED_WATER_CHANGE_M3 = 0.5f;
-constexpr uint8_t WATER_TEMP_PIN = 27;
-constexpr uint8_t STOP_BUTTON_PIN = 4;
-constexpr uint8_t LCD_SDA_PIN = 21;
-constexpr uint8_t LCD_SCL_PIN = 22;
-constexpr uint8_t DHT_TYPE = DHT22;
 
-constexpr unsigned long TELEMETRY_INTERVAL_MS = 5000;
-constexpr unsigned long HEARTBEAT_INTERVAL_MS = 30000;
-constexpr uint32_t NTP_SYNC_INTERVAL_MS = 30UL * 1000UL;
-constexpr unsigned long WIFI_RETRY_INTERVAL_MS = 10000;
-constexpr unsigned long MQTT_RETRY_INTERVAL_MS = 5000;
-constexpr unsigned long BUTTON_DEBOUNCE_MS = 50;
-constexpr unsigned long LCD_REFRESH_INTERVAL_MS = 500;
-constexpr unsigned long SERVO_STEP_INTERVAL_MS = 20;
-constexpr unsigned long MESSAGE_DISPLAY_MS = 5000;
+// Bốn biến trở 3590S nối vào ADS1115 A0..A3.
+constexpr uint8_t POT_PH = 0;
+constexpr uint8_t POT_DO = 1;
+constexpr uint8_t POT_SALINITY = 2;
+constexpr uint8_t POT_TURBIDITY = 3;
+// Biến trở 3590S thứ năm và WH148 nối vào ADC1 của ESP32.
+constexpr uint8_t POT_TAN_PIN = 34;
+constexpr uint8_t POT_SERVO_PIN = 35;
 
-const String feederCommandTopic =
-    String("shrimpmate/devices/") + DEVICE_UID + "/feeder/command";
-const String feederStatusTopic =
-    String("shrimpmate/devices/") + DEVICE_UID + "/feeder/status";
-const String heartbeatTopic =
-    String("shrimpmate/devices/") + DEVICE_UID + "/heartbeat";
-const String telemetryTopic = String("shrimpmate/telemetry/") + DEVICE_UID;
+constexpr uint32_t SENSOR_INTERVAL_MS = 2000;
+constexpr uint32_t SERVO_INTERVAL_MS = 20;
+constexpr uint8_t RTC_RAM_MAGIC = 0x53;
+constexpr uint8_t RTC_RAM_BASE = 0x14; // SRAM DS3231, giữ được sau reset ESP32
 
-WiFiClient wifiClient;
-PubSubClient mqttClient(wifiClient);
-DHT dht(DHT_PIN, DHT_TYPE);
-OneWire oneWire(WATER_TEMP_PIN);
-DallasTemperature waterTemperatureSensor(&oneWire);
-LiquidCrystal_I2C lcd(0x27, 16, 2);
+// ===== MQTT: SUA 4 DONG NAY TRUOC KHI NAP =====
+constexpr char WIFI_SSID[] = "THE MOODS";
+constexpr char WIFI_PASSWORD[] = "xincamon";
+constexpr char MQTT_HOST[] = "192.168.1.43"; // IP Wi-Fi cua may chay Mosquitto
+constexpr uint16_t MQTT_PORT = 1883;
+constexpr char MQTT_DEVICE_ID[] = "shrimp-mate-01";
+constexpr char MQTT_POND_ID[] = "208cf3b7-a60f-4c83-83b0-54d06fee3d97";
+constexpr char MQTT_TOPIC[] = "shrimpmate/ponds/208cf3b7-a60f-4c83-83b0-54d06fee3d97/telemetry";
+
+Adafruit_ADS1115 ads;
+RTC_DS3231 rtc;
+OneWire oneWire(DS18B20_PIN);
+DallasTemperature temperatureSensor(&oneWire);
 Servo feederServo;
+WiFiClient wifiClient;
+PubSubClient mqtt(wifiClient);
 
-struct FeedJob {
-  bool active = false;
-  String recordId;
-  float targetAmountKg = 0.0f;
-  float spreadRateKgPerMinute = 0.0f;
-  float actualAmountKg = 0.0f;
-  unsigned long startedAt = 0;
-  unsigned long lastUpdatedAt = 0;
-  unsigned long durationLimitMs = 0;
-};
+uint32_t feedCount = 0;
+uint32_t lastSensorRead = 0;
+uint32_t lastServoUpdate = 0;
+int servoAngle = 90;
+int sweepDirection = 1;
+bool sweeping = false;
+bool adsReady = false;
+bool rtcReady = false;
+uint32_t lastWifiAttempt = 0;
+uint32_t lastMqttAttempt = 0;
+uint32_t lastMqttPublish = 0;
 
-enum class DisplayMode : uint8_t { NORMAL, FEEDING, COMPLETED, STOPPED };
+int16_t readAds(uint8_t channel);
+float percentFromAds(int16_t raw);
+float percentFromEsp32(int raw);
 
-FeedJob feedJob;
-DisplayMode displayMode = DisplayMode::NORMAL;
-unsigned long displayModeChangedAt = 0;
-unsigned long lastTelemetryAt = 0;
-unsigned long lastHeartbeatAt = 0;
-unsigned long lastWifiAttemptAt = 0;
-unsigned long lastMqttAttemptAt = 0;
-unsigned long lastLcdRefreshAt = 0;
-unsigned long lastServoStepAt = 0;
-int servoAngle = 0;
-int servoDirection = 1;
-bool buttonLastReading = HIGH;
-bool buttonStableState = HIGH;
-bool ntpSyncRequested = false;
-volatile bool ntpTimeSynchronized = false;
-volatile uint32_t ntpSyncCount = 0;
-uint32_t loggedNtpSyncCount = 0;
-unsigned long buttonLastChangedAt = 0;
-float lastDissolvedOxygen = 5.5f;
-float lastPh = 7.65f;
-
-void connectWiFi();
-void connectMqtt();
-void syncNetworkTimeIfNeeded();
-void onNetworkTimeSynchronized(struct timeval *timeValue);
-void mqttCallback(char *topic, byte *payload, unsigned int length);
-void sendTelemetry();
-void sendHeartbeat();
-void updateFeeding();
-void updateStopButton();
-void updateLcd();
-void startFeeding(const JsonDocument &command);
-void stopFeeding(const char *reason, const String &fallbackRecordId = "");
-void completeFeeding();
-void publishFeedStatus(const char *status, float actualAmountKg = -1.0f,
-                       const char *stoppedReason = nullptr,
-                       const String &recordId = "");
-float readDissolvedOxygen();
-float readPh();
-float readPotentiometer(uint8_t pin, float minValue, float maxValue);
-bool formatMeasuredAt(char *buffer, size_t bufferSize);
-void printLcdLine(uint8_t row, const String &text);
-
-void setup() {
-  Serial.begin(115200);
-  delay(100);
-
-  pinMode(STOP_BUTTON_PIN, INPUT_PULLUP);
-  analogReadResolution(12);
-  analogSetPinAttenuation(DO_PIN, ADC_11db);
-  analogSetPinAttenuation(PH_PIN, ADC_11db);
-  analogSetPinAttenuation(SALINITY_PIN, ADC_11db);
-  analogSetPinAttenuation(AMMONIA_PIN, ADC_11db);
-  analogSetPinAttenuation(TURBIDITY_PIN, ADC_11db);
-  analogSetPinAttenuation(TAN_PIN, ADC_11db);
-
-  Wire.begin(LCD_SDA_PIN, LCD_SCL_PIN);
-  lcd.init();
-  lcd.backlight();
-  printLcdLine(0, "ShrimpMate");
-  printLcdLine(1, "Khoi dong...");
-
-  dht.begin();
-  waterTemperatureSensor.begin();
-  waterTemperatureSensor.setWaitForConversion(false);
-  waterTemperatureSensor.requestTemperatures();
-  feederServo.setPeriodHertz(50);
-
-  mqttClient.setServer(MQTT_SERVER, MQTT_PORT);
-  mqttClient.setCallback(mqttCallback);
-  mqttClient.setBufferSize(512);
-  mqttClient.setSocketTimeout(2);
-
-  WiFi.mode(WIFI_STA);
-  WiFi.setAutoReconnect(true);
-  connectWiFi();
-
-  Serial.println();
-  Serial.println("[ShrimpMate] Firmware feeder da khoi dong.");
-  Serial.printf("[Config] MQTT broker: %s:%u\n", MQTT_SERVER, MQTT_PORT);
-  Serial.printf("[Config] Device UID: %s | Pond ID: %s\n", DEVICE_UID, POND_ID);
+void scanI2cBus() {
+  Serial.println("[I2C] Dang quet bus SDA=21, SCL=22...");
+  uint8_t found = 0;
+  for (uint8_t address = 1; address < 127; ++address) {
+    Wire.beginTransmission(address);
+    if (Wire.endTransmission() == 0) {
+      Serial.printf("[I2C] Tim thay thiet bi tai 0x%02X\n", address);
+      ++found;
+    }
+  }
+  if (found == 0) Serial.println("[I2C] Khong tim thay thiet bi nao.");
 }
 
-void loop() {
-  const unsigned long now = millis();
-
-  if (WiFi.status() != WL_CONNECTED) {
-    if (now - lastWifiAttemptAt >= WIFI_RETRY_INTERVAL_MS) {
-      connectWiFi();
-    }
-  } else if (!mqttClient.connected()) {
-    if (now - lastMqttAttemptAt >= MQTT_RETRY_INTERVAL_MS) {
-      connectMqtt();
-    }
-  } else {
-    mqttClient.loop();
-  }
-
-  syncNetworkTimeIfNeeded();
-  updateStopButton();
-  updateFeeding();
-
-  if (mqttClient.connected() && now - lastTelemetryAt >= TELEMETRY_INTERVAL_MS) {
-    lastTelemetryAt = now;
-    sendTelemetry();
-  }
-
-  if (mqttClient.connected() && now - lastHeartbeatAt >= HEARTBEAT_INTERVAL_MS) {
-    lastHeartbeatAt = now;
-    sendHeartbeat();
-  }
-
-  updateLcd();
-  delay(1);
-}
-
-// Kết nối Wi-Fi theo lịch thử lại, không chặn vòng lặp điều khiển.
-void connectWiFi() {
-  lastWifiAttemptAt = millis();
+void connectWifi() {
+  if (WiFi.status() == WL_CONNECTED || millis() - lastWifiAttempt < 10000) return;
+  lastWifiAttempt = millis();
   Serial.printf("[WiFi] Dang ket noi %s...\n", WIFI_SSID);
+  WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 }
 
-void syncNetworkTimeIfNeeded() {
-  if (WiFi.status() != WL_CONNECTED) {
-    ntpSyncRequested = false;
-    ntpTimeSynchronized = false;
-    return;
-  }
-
-  if (!ntpSyncRequested) {
-    sntp_set_time_sync_notification_cb(onNetworkTimeSynchronized);
-    configTime(0, 0, "pool.ntp.org", "time.google.com",
-               "time.cloudflare.com");
-    sntp_set_sync_interval(NTP_SYNC_INTERVAL_MS);
-    if (!sntp_restart()) {
-      Serial.println("[Time] LOI: khong khoi dong lai duoc SNTP.");
-      return;
-    }
-    ntpSyncRequested = true;
-    Serial.printf("[Time] Da yeu cau dong bo NTP theo UTC moi %lu giay.\n",
-                  NTP_SYNC_INTERVAL_MS / 1000UL);
-  }
-
-  if (ntpSyncCount != loggedNtpSyncCount) {
-    loggedNtpSyncCount = ntpSyncCount;
-    const time_t now = time(nullptr);
-    struct tm utcTime;
-    char timestamp[24];
-    if (now >= 1704067200 && gmtime_r(&now, &utcTime) != nullptr &&
-        strftime(timestamp, sizeof(timestamp), "%Y-%m-%dT%H:%M:%SZ",
-                 &utcTime) > 0) {
-      Serial.printf("[Time] NTP da dong bo: %s; timestamp UTC duoc phep gui.\n",
-                    timestamp);
-    } else {
-      Serial.println("[Time] NTP callback nhan duoc nhung dong ho chua hop le.");
-    }
-  }
-}
-
-void onNetworkTimeSynchronized(struct timeval *timeValue) {
-  if (timeValue != nullptr && timeValue->tv_sec >= 1704067200) {
-    ntpTimeSynchronized = true;
-    ++ntpSyncCount;
-  }
-}
-
 void connectMqtt() {
-  lastMqttAttemptAt = millis();
-  String clientId = String(DEVICE_UID) + "-" + String((uint32_t)ESP.getEfuseMac(), HEX);
-
-  Serial.printf("[MQTT] Ket noi %s:%u...\n", MQTT_SERVER, MQTT_PORT);
-  if (mqttClient.connect(clientId.c_str())) {
+  if (WiFi.status() != WL_CONNECTED || mqtt.connected() ||
+      millis() - lastMqttAttempt < 5000) return;
+  lastMqttAttempt = millis();
+  const String clientId = String(MQTT_DEVICE_ID) + "-" + String((uint32_t)ESP.getEfuseMac(), HEX);
+  Serial.printf("[MQTT] Dang ket noi %s:%u...\n", MQTT_HOST, MQTT_PORT);
+  if (mqtt.connect(clientId.c_str())) {
     Serial.println("[MQTT] Da ket noi.");
-    if (!mqttClient.subscribe(feederCommandTopic.c_str(), 1)) {
-      Serial.println("[MQTT] LOI: khong subscribe duoc topic lenh feeder.");
-    }
-    lastHeartbeatAt = millis() - HEARTBEAT_INTERVAL_MS;
-    sendHeartbeat();
   } else {
-    Serial.printf("[MQTT] That bai, ma loi=%d; se thu lai.\n", mqttClient.state());
+    Serial.printf("[MQTT] That bai, ma loi=%d.\n", mqtt.state());
   }
 }
 
-void mqttCallback(char *topic, byte *payload, unsigned int length) {
-  if (feederCommandTopic != topic) {
-    return;
-  }
+void publishMqttData() {
+  if (!mqtt.connected() || millis() - lastMqttPublish < SENSOR_INTERVAL_MS) return;
+  lastMqttPublish = millis();
 
-  JsonDocument commandDoc;
-  const DeserializationError error = deserializeJson(commandDoc, payload, length);
-  if (error) {
-    Serial.printf("[MQTT] JSON lenh khong hop le: %s\n", error.c_str());
-    return;
-  }
+  const int16_t phRaw = readAds(POT_PH);
+  const int16_t doRaw = readAds(POT_DO);
+  const int16_t salinityRaw = readAds(POT_SALINITY);
+  const int16_t turbidityRaw = readAds(POT_TURBIDITY);
+  const int tanRaw = analogRead(POT_TAN_PIN);
+  const int wh148Raw = analogRead(POT_SERVO_PIN);
+  temperatureSensor.requestTemperatures();
+  const float temperature = temperatureSensor.getTempCByIndex(0);
+  const DateTime now = rtcReady ? rtc.now() : DateTime(2000, 1, 1, 0, 0, 0);
 
-  const char *command = commandDoc["command"] | "";
-  const char *recordId = commandDoc["recordId"] | "";
+  char payload[768];
+  const float ph = 6.0f + percentFromAds(phRaw) * 2.0f / 100.0f;
+  const float dissolvedOxygen = percentFromAds(doRaw) * 10.0f / 100.0f;
+  const float salinity = percentFromAds(salinityRaw) * 40.0f / 100.0f;
+  const float turbidity = percentFromAds(turbidityRaw) * 70.0f / 100.0f;
+  const float tan = percentFromEsp32(tanRaw) / 100.0f;
 
-  if (strcmp(command, "FEED") == 0) {
-    startFeeding(commandDoc);
-  } else if (strcmp(command, "STOP") == 0) {
-    stopFeeding("Dừng khẩn cấp", recordId);
+  snprintf(payload, sizeof(payload),
+           "{\"deviceUid\":\"%s\",\"pondId\":\"%s\","
+           "\"measuredAt\":\"%04d-%02d-%02dT%02d:%02d:%02dZ\","
+           "\"ph\":%.2f,\"dissolvedOxygenMgL\":%.2f,\"temperatureC\":%.2f,"
+           "\"salinityPpt\":%.2f,\"tanMgL\":%.2f,\"turbidityNtu\":%.0f,"
+           "\"rawData\":{\"phRaw\":%d,\"doRaw\":%d,\"salinityRaw\":%d,"
+           "\"turbidityRaw\":%d,\"tanRaw\":%d,\"wh148Raw\":%d,"
+           "\"servoAngle\":%d,\"feedCount\":%lu}}",
+           MQTT_DEVICE_ID, MQTT_POND_ID, now.year(), now.month(), now.day(), now.hour(), now.minute(), now.second(),
+           ph, dissolvedOxygen, temperature, salinity, tan, turbidity,
+           phRaw, doRaw, salinityRaw, turbidityRaw, tanRaw, wh148Raw, servoAngle,
+           static_cast<unsigned long>(feedCount));
+  if (mqtt.publish(MQTT_TOPIC, payload)) {
+    Serial.printf("[MQTT] Da gui: %s\n", payload);
   } else {
-    Serial.printf("[MQTT] Lenh khong duoc ho tro: %s\n", command);
+    Serial.println("[MQTT] Loi publish telemetry.");
   }
 }
 
-void startFeeding(const JsonDocument &command) {
-  const char *recordId = command["recordId"] | "";
-  const float amountKg = command["feedAmountKg"] | 0.0f;
-  float rateKgPerMinute = command["spreadRateKgPerMinute"] | 0.0f;
-  const uint32_t durationSeconds = command["durationSeconds"] | 0U;
+int16_t readAds(uint8_t channel) {
+  return adsReady ? ads.readADC_SingleEnded(channel) : 0;
+}
+float adsVolts(int16_t raw) { return ads.computeVolts(raw); }
+float percentFromAds(int16_t raw) {
+  return constrain((raw + 32768.0f) * 100.0f / 65535.0f, 0.0f, 100.0f);
+}
+float percentFromEsp32(int raw) {
+  return constrain(raw * 100.0f / 4095.0f, 0.0f, 100.0f);
+}
 
-  if (recordId[0] == '\0' || !isfinite(amountKg) || amountKg <= 0.0f) {
-    Serial.println("[Feeder] Tu choi lenh: recordId/feedAmountKg khong hop le.");
+void writeRtcRam(uint8_t address, const uint8_t *data, uint8_t length) {
+  Wire.beginTransmission(0x68);
+  Wire.write(address);
+  Wire.write(data, length);
+  Wire.endTransmission();
+}
+
+void readRtcRam(uint8_t address, uint8_t *data, uint8_t length) {
+  Wire.beginTransmission(0x68);
+  Wire.write(address);
+  Wire.endTransmission(false);
+  Wire.requestFrom(static_cast<uint8_t>(0x68), length);
+  for (uint8_t i = 0; i < length; ++i) data[i] = Wire.available() ? Wire.read() : 0;
+}
+
+void saveFeedCount() {
+  if (!rtcReady) return;
+  uint8_t data[5] = {RTC_RAM_MAGIC, static_cast<uint8_t>(feedCount),
+                     static_cast<uint8_t>(feedCount >> 8),
+                     static_cast<uint8_t>(feedCount >> 16),
+                     static_cast<uint8_t>(feedCount >> 24)};
+  writeRtcRam(RTC_RAM_BASE, data, sizeof(data));
+}
+
+void loadFeedCount() {
+  uint8_t data[5] = {};
+  readRtcRam(RTC_RAM_BASE, data, sizeof(data));
+  if (data[0] != RTC_RAM_MAGIC) {
+    feedCount = 0;
+    saveFeedCount();
     return;
   }
+  feedCount = static_cast<uint32_t>(data[1]) |
+              (static_cast<uint32_t>(data[2]) << 8) |
+              (static_cast<uint32_t>(data[3]) << 16) |
+              (static_cast<uint32_t>(data[4]) << 24);
+}
 
-  if (feedJob.active) {
-    Serial.println("[Feeder] Tu choi lenh FEED moi vi may dang cho an.");
-    publishFeedStatus("busy", feedJob.actualAmountKg, nullptr, recordId);
-    return;
-  }
-
-  if (!isfinite(rateKgPerMinute) || rateKgPerMinute <= 0.0f) {
-    if (durationSeconds == 0) {
-      Serial.println("[Feeder] Tu choi lenh: can spreadRate hoac duration hop le.");
-      return;
-    }
-    rateKgPerMinute = amountKg * 60.0f / durationSeconds;
-  }
-
-  feedJob.active = true;
-  feedJob.recordId = recordId;
-  feedJob.targetAmountKg = amountKg;
-  feedJob.spreadRateKgPerMinute = rateKgPerMinute;
-  feedJob.actualAmountKg = 0.0f;
-  feedJob.startedAt = millis();
-  feedJob.lastUpdatedAt = feedJob.startedAt;
-  feedJob.durationLimitMs =
-      durationSeconds > 0 ? (unsigned long)durationSeconds * 1000UL : 0;
-
-  if (!feederServo.attached()) {
-    feederServo.attach(SERVO_PIN, 500, 2400);
-  }
+void startSweep() {
+  if (sweeping) return;
+  sweeping = true;
+  sweepDirection = 1;
   servoAngle = 0;
-  servoDirection = 1;
   feederServo.write(servoAngle);
-  lastServoStepAt = feedJob.startedAt;
-
-  displayMode = DisplayMode::FEEDING;
-  displayModeChangedAt = feedJob.startedAt;
-  publishFeedStatus("running");
-  Serial.printf("[Feeder] Bat dau recordId=%s, muc tieu=%.2f kg, toc do=%.2f kg/phut.\n",
-                recordId, amountKg, rateKgPerMinute);
+  Serial.println("[SERVO] Bat dau mot chu ky rai mau...");
 }
 
-// Cập nhật khối lượng theo thời gian thực, không dùng delay dài.
-void updateFeeding() {
-  if (!feedJob.active) {
-    return;
-  }
-
-  const unsigned long now = millis();
-  const unsigned long elapsedMs = now - feedJob.lastUpdatedAt;
-  feedJob.lastUpdatedAt = now;
-  feedJob.actualAmountKg +=
-      feedJob.spreadRateKgPerMinute * (elapsedMs / 60000.0f);
-
-  if (feedJob.actualAmountKg >= feedJob.targetAmountKg - 0.0001f) {
-    completeFeeding();
-    return;
-  }
-
-  if (feedJob.durationLimitMs > 0 &&
-      now - feedJob.startedAt >= feedJob.durationLimitMs) {
-    stopFeeding("Het thoi gian lenh");
-    return;
-  }
-
-  if (now - lastServoStepAt >= SERVO_STEP_INTERVAL_MS) {
-    lastServoStepAt = now;
-    servoAngle += servoDirection * 5;
-    if (servoAngle >= 180) {
-      servoAngle = 180;
-      servoDirection = -1;
-    } else if (servoAngle <= 0) {
-      servoAngle = 0;
-      servoDirection = 1;
-    }
+void updateSweep() {
+  if (!sweeping || millis() - lastServoUpdate < SERVO_INTERVAL_MS) return;
+  lastServoUpdate = millis();
+  servoAngle += sweepDirection * 3;
+  if (servoAngle >= 180) {
+    servoAngle = 180;
+    sweepDirection = -1;
+  } else if (servoAngle <= 0 && sweepDirection < 0) {
+    servoAngle = 90;
     feederServo.write(servoAngle);
-  }
-}
-
-void completeFeeding() {
-  feedJob.actualAmountKg = feedJob.targetAmountKg;
-  const String completedRecordId = feedJob.recordId;
-  const float actualAmountKg = feedJob.actualAmountKg;
-
-  feederServo.write(90);
-  feederServo.detach();
-  feedJob.active = false;
-  displayMode = DisplayMode::COMPLETED;
-  displayModeChangedAt = millis();
-  publishFeedStatus("completed", actualAmountKg, nullptr, completedRecordId);
-  Serial.printf("[Feeder] Hoan tat: %.2f kg.\n", actualAmountKg);
-}
-
-void stopFeeding(const char *reason, const String &fallbackRecordId) {
-  const String stoppedRecordId =
-      feedJob.active ? feedJob.recordId : fallbackRecordId;
-  const float actualAmountKg = feedJob.active ? feedJob.actualAmountKg : 0.0f;
-
-  if (feederServo.attached()) {
-    feederServo.write(90);
-    feederServo.detach();
-  }
-  feedJob.active = false;
-  displayMode = DisplayMode::STOPPED;
-  displayModeChangedAt = millis();
-  publishFeedStatus("stopped", actualAmountKg, reason, stoppedRecordId);
-  Serial.printf("[Feeder] DUNG KHAN CAP. Da rai %.2f kg.\n", actualAmountKg);
-}
-
-void publishFeedStatus(const char *status, float actualAmountKg,
-                       const char *stoppedReason, const String &recordId) {
-  if (!mqttClient.connected()) {
-    Serial.println("[MQTT] Khong the gui feeder/status: broker dang mat ket noi.");
+    sweeping = false;
+    ++feedCount;
+    saveFeedCount();
+    Serial.printf("[SERVO] Hoan tat. So lan da luu trong DS3231: %lu\n",
+                  static_cast<unsigned long>(feedCount));
     return;
   }
-
-  JsonDocument statusDoc;
-  statusDoc["recordId"] =
-      (recordId.length() > 0 || !feedJob.active) ? recordId : feedJob.recordId;
-  statusDoc["deviceUid"] = DEVICE_UID;
-  statusDoc["status"] = status;
-  if (actualAmountKg >= 0.0f) {
-    statusDoc["actualAmountKg"] = actualAmountKg;
-  }
-  if (stoppedReason != nullptr) {
-    statusDoc["stoppedReason"] = stoppedReason;
-  }
-
-  char payload[256];
-  const size_t payloadLength = serializeJson(statusDoc, payload, sizeof(payload));
-  if (payloadLength == 0 ||
-      !mqttClient.publish(feederStatusTopic.c_str(), payload, true)) {
-    Serial.println("[MQTT] LOI: khong publish duoc feeder/status.");
-  }
+  feederServo.write(servoAngle);
 }
 
-void updateStopButton() {
-  const bool reading = digitalRead(STOP_BUTTON_PIN);
-  if (reading != buttonLastReading) {
-    buttonLastChangedAt = millis();
-    buttonLastReading = reading;
-  }
+void printSensorReport() {
+  const int16_t phRaw = readAds(POT_PH);
+  const int16_t doRaw = readAds(POT_DO);
+  const int16_t salinityRaw = readAds(POT_SALINITY);
+  const int16_t turbidityRaw = readAds(POT_TURBIDITY);
+  const int tanRaw = analogRead(POT_TAN_PIN);
+  const int wh148Raw = analogRead(POT_SERVO_PIN);
+  temperatureSensor.requestTemperatures();
+  const float waterTemperature = temperatureSensor.getTempCByIndex(0);
+  const DateTime now = rtcReady ? rtc.now() : DateTime(2000, 1, 1, 0, 0, 0);
 
-  if (millis() - buttonLastChangedAt >= BUTTON_DEBOUNCE_MS &&
-      reading != buttonStableState) {
-    buttonStableState = reading;
-    if (buttonStableState == LOW) {
-      stopFeeding("Dừng khẩn cấp");
+  Serial.printf("\n[%04d-%02d-%02d %02d:%02d:%02d] count=%lu, servo=%d deg\n",
+                now.year(), now.month(), now.day(), now.hour(), now.minute(), now.second(),
+                static_cast<unsigned long>(feedCount), servoAngle);
+  Serial.printf("DS18B20: %.2f C\n", waterTemperature);
+  Serial.printf("ADS1115: pH raw=%d (%.3f V, %.1f%%), DO raw=%d (%.3f V, %.1f%%)\n",
+                phRaw, adsVolts(phRaw), percentFromAds(phRaw), doRaw, adsVolts(doRaw), percentFromAds(doRaw));
+  Serial.printf("         salinity raw=%d (%.3f V, %.1f%%), turbidity raw=%d (%.3f V, %.1f%%)\n",
+                salinityRaw, adsVolts(salinityRaw), percentFromAds(salinityRaw),
+                turbidityRaw, adsVolts(turbidityRaw), percentFromAds(turbidityRaw));
+  Serial.printf("ESP32 ADC: TAN raw=%d (%.1f%%), WH148 raw=%d -> %d deg\n",
+                tanRaw, percentFromEsp32(tanRaw), wh148Raw, map(wh148Raw, 0, 4095, 0, 180));
+}
+
+void setup() {
+  Serial.begin(115200);
+  delay(300);
+  Serial.println("\n=== ShrimpMate hardware demo ===");
+  Serial.printf("[Config] MQTT %s:%u | topic=%s\n", MQTT_HOST, MQTT_PORT, MQTT_TOPIC);
+  analogReadResolution(12);
+  analogSetPinAttenuation(POT_TAN_PIN, ADC_11db);
+  analogSetPinAttenuation(POT_SERVO_PIN, ADC_11db);
+
+  Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
+  adsReady = ads.begin(ADS1115_ADDRESS);
+  if (!adsReady) {
+    Serial.println("[LOI] Khong tim thay ADS1115 tai 0x48. Kiem tra VDD/GND/SDA/SCL.");
+  } else {
+    ads.setGain(GAIN_ONE); // ±4.096 V; cấp module bằng 3.3 V
+    Serial.println("[OK] ADS1115 san sang.");
+  }
+  rtcReady = rtc.begin();
+  if (!rtcReady) {
+    Serial.println("[LOI] Khong tim thay DS3231 tai 0x68.");
+  } else {
+    if (rtc.lostPower()) {
+      Serial.println("[CANH BAO] DS3231 mat nguon; dat lai theo thoi gian bien dich.");
+      rtc.adjust(DateTime(F(__DATE__), F(__TIME__)));
+    }
+    loadFeedCount();
+    Serial.printf("[OK] DS3231 san sang; count=%lu.\n", static_cast<unsigned long>(feedCount));
+  }
+  scanI2cBus();
+  temperatureSensor.begin();
+  feederServo.setPeriodHertz(50);
+  feederServo.attach(SERVO_PIN, 500, 2400);
+  feederServo.write(servoAngle);
+  mqtt.setServer(MQTT_HOST, MQTT_PORT);
+  connectWifi();
+  Serial.println("[OK] DS18B20 va SG90 san sang.");
+  Serial.println("Lenh Serial: r = chay servo, s = dung, z = xoa bo dem DS3231.");
+  printSensorReport();
+}
+
+void loop() {
+  connectWifi();
+  connectMqtt();
+  if (mqtt.connected()) mqtt.loop();
+  if (Serial.available()) {
+    const char command = static_cast<char>(Serial.read());
+    if (command == 'r' || command == 'R') startSweep();
+    else if (command == 's' || command == 'S') {
+      sweeping = false;
+      servoAngle = 90;
+      feederServo.write(servoAngle);
+      Serial.println("[SERVO] Da dung.");
+    } else if (command == 'z' || command == 'Z') {
+      feedCount = 0;
+      saveFeedCount();
+      Serial.println("[RTC] Da xoa bo dem va luu vao DS3231.");
     }
   }
-}
-
-float readDissolvedOxygen() {
-  const int raw = analogRead(DO_PIN);
-  return 3.0f + (raw / 4095.0f) * 5.0f;
-}
-
-float readPh() {
-  const int raw = analogRead(PH_PIN);
-  return 6.8f + (raw / 4095.0f) * 1.7f;
-}
-
-float readPotentiometer(uint8_t pin, float minValue, float maxValue) {
-  const int raw = analogRead(pin);
-  return minValue + (raw / 4095.0f) * (maxValue - minValue);
-}
-
-bool formatMeasuredAt(char *buffer, size_t bufferSize) {
-  const time_t now = time(nullptr);
-  if (now < 1704067200) {
-    return false;
+  updateSweep();
+  publishMqttData();
+  if (millis() - lastSensorRead >= SENSOR_INTERVAL_MS) {
+    lastSensorRead = millis();
+    printSensorReport();
   }
-
-  struct tm utcTime;
-  if (gmtime_r(&now, &utcTime) == nullptr) {
-    return false;
-  }
-
-  return strftime(buffer, bufferSize, "%Y-%m-%dT%H:%M:%SZ", &utcTime) > 0;
-}
-
-void sendTelemetry() {
-  const float airTemperatureC = dht.readTemperature();
-  const float humidityPercent = dht.readHumidity();
-  if (!isfinite(airTemperatureC) || !isfinite(humidityPercent)) {
-    Serial.println("[DHT22] LOI: khong doc duoc nhiet do/do am; bo qua telemetry.");
-    return;
-  }
-
-  lastDissolvedOxygen = readDissolvedOxygen();
-  lastPh = readPh();
-  const float waterTemperatureC = waterTemperatureSensor.getTempCByIndex(0);
-  waterTemperatureSensor.requestTemperatures();
-  if (!isfinite(waterTemperatureC) ||
-      waterTemperatureC == DEVICE_DISCONNECTED_C) {
-    Serial.println("[DS18B20] LOI: khong doc duoc nhiet do nuoc; bo qua telemetry.");
-    return;
-  }
-  const float salinityPpt = readPotentiometer(SALINITY_PIN, 0.0f, 40.0f);
-  const float ammoniaMgL = readPotentiometer(AMMONIA_PIN, 0.01f, 1.0f);
-  const float tanMgL = readPotentiometer(TAN_PIN, 0.0f, 1.0f);
-  // Gioi han mo phong duoi nguong canh bao 80 NTU cho kich ban demo.
-  const float turbidityNtu = readPotentiometer(TURBIDITY_PIN, 0.0f, 70.0f);
-
-  char measuredAt[32];
-  if (!formatMeasuredAt(measuredAt, sizeof(measuredAt))) {
-    Serial.println("[Time] Chua dong bo NTP; bo qua telemetry.");
-    return;
-  }
-
-  JsonDocument telemetryDoc;
-  telemetryDoc["deviceUid"] = DEVICE_UID;
-  telemetryDoc["pondId"] = POND_ID;
-  telemetryDoc["measuredAt"] = measuredAt;
-  telemetryDoc["ph"] = roundf(lastPh * 100.0f) / 100.0f;
-  telemetryDoc["dissolvedOxygenMgL"] =
-      roundf(lastDissolvedOxygen * 100.0f) / 100.0f;
-  telemetryDoc["temperatureC"] =
-      roundf(waterTemperatureC * 10.0f) / 10.0f;
-  telemetryDoc["salinityPpt"] = roundf(salinityPpt * 10.0f) / 10.0f;
-  telemetryDoc["ammoniaMgL"] = roundf(ammoniaMgL * 100.0f) / 100.0f;
-  telemetryDoc["tanMgL"] = roundf(tanMgL * 100.0f) / 100.0f;
-  telemetryDoc["turbidityNtu"] = roundf(turbidityNtu);
-
-  JsonObject rawData = telemetryDoc["rawData"].to<JsonObject>();
-  rawData["airTemperatureC"] = roundf(airTemperatureC * 10.0f) / 10.0f;
-  rawData["humidityPercent"] = roundf(humidityPercent * 10.0f) / 10.0f;
-  rawData["rainMm"] = 0.0f;
-  rawData["waterChangeM3"] = SIMULATED_WATER_CHANGE_M3;
-  rawData["batteryLevel"] = 95;
-
-  char payload[512];
-  const size_t payloadLength = serializeJson(telemetryDoc, payload, sizeof(payload));
-  if (payloadLength == 0 ||
-      !mqttClient.publish(telemetryTopic.c_str(), payload, false)) {
-    Serial.println("[MQTT] LOI: khong publish duoc telemetry.");
-    return;
-  }
-
-  Serial.printf(
-      "[Telemetry] pH=%.2f, DO=%.2f mg/L, water=%.1f C, salinity=%.1f ppt, "
-      "NH3=%.2f mg/L, TAN=%.2f mg/L, water change=%.2f m3, "
-      "turbidity=%.0f NTU, air=%.1f C, RH=%.1f%%\n",
-      lastPh, lastDissolvedOxygen, waterTemperatureC, salinityPpt, ammoniaMgL,
-      tanMgL, SIMULATED_WATER_CHANGE_M3,
-      turbidityNtu, airTemperatureC, humidityPercent);
-}
-
-void sendHeartbeat() {
-  if (!mqttClient.connected()) {
-    return;
-  }
-
-  JsonDocument heartbeatDoc;
-  heartbeatDoc["deviceUid"] = DEVICE_UID;
-  heartbeatDoc["status"] = "online";
-  heartbeatDoc["firmwareVersion"] = FIRMWARE_VERSION;
-  heartbeatDoc["ipAddress"] = WiFi.localIP().toString();
-  heartbeatDoc["rssi"] = WiFi.RSSI();
-
-  char payload[192];
-  const size_t payloadLength = serializeJson(heartbeatDoc, payload, sizeof(payload));
-  if (payloadLength == 0 ||
-      !mqttClient.publish(heartbeatTopic.c_str(), payload, false)) {
-    Serial.println("[MQTT] LOI: khong publish duoc heartbeat.");
-  } else {
-    Serial.println("[Heartbeat] Da gui heartbeat.");
-  }
-}
-
-void updateLcd() {
-  const unsigned long now = millis();
-  if (now - lastLcdRefreshAt < LCD_REFRESH_INTERVAL_MS) {
-    return;
-  }
-  lastLcdRefreshAt = now;
-
-  if (displayMode == DisplayMode::COMPLETED &&
-      now - displayModeChangedAt >= MESSAGE_DISPLAY_MS) {
-    displayMode = DisplayMode::NORMAL;
-  } else if (displayMode == DisplayMode::STOPPED &&
-             now - displayModeChangedAt >= MESSAGE_DISPLAY_MS) {
-    displayMode = DisplayMode::NORMAL;
-  }
-
-  switch (displayMode) {
-  case DisplayMode::FEEDING: {
-    const int progress = (int)roundf(
-        (feedJob.actualAmountKg / feedJob.targetAmountKg) * 100.0f);
-    printLcdLine(0, "FEED " + String(feedJob.actualAmountKg, 1) + "/" +
-                        String(feedJob.targetAmountKg, 1) + " kg");
-    printLcdLine(1, "Tien do: " + String(progress) + "%");
-    break;
-  }
-  case DisplayMode::COMPLETED:
-    printLcdLine(0, "HOAN THANH");
-    printLcdLine(1, "Da rai xong cam");
-    break;
-  case DisplayMode::STOPPED:
-    printLcdLine(0, "DA DUNG KHAN CAP");
-    printLcdLine(1, "Kiem tra may rai");
-    break;
-  case DisplayMode::NORMAL:
-    printLcdLine(0, "DO:" + String(lastDissolvedOxygen, 1) +
-                        " pH:" + String(lastPh, 1));
-    printLcdLine(1, mqttClient.connected() ? "MQTT: ONLINE"
-                                         : "MQTT: OFFLINE");
-    break;
-  }
-}
-
-void printLcdLine(uint8_t row, const String &text) {
-  String padded = text;
-  if (padded.length() > 16) {
-    padded.remove(16);
-  }
-  while (padded.length() < 16) {
-    padded += ' ';
-  }
-  lcd.setCursor(0, row);
-  lcd.print(padded);
+  delay(1);
 }
