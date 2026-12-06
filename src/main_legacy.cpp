@@ -15,10 +15,10 @@
 // ------------------------ Cấu hình dự án ------------------------
 // MQTT broker local đang được Docker publish trên máy phát triển.
 // Wokwi hiện đã kết nối được tới IP adapter ảo này.
-constexpr char MQTT_SERVER[] = "172.26.16.1";
+constexpr char MQTT_SERVER[] = "192.168.1.43";
 constexpr uint16_t MQTT_PORT = 1883;
-constexpr char WIFI_SSID[] = "Wokwi-GUEST";
-constexpr char WIFI_PASSWORD[] = "";
+constexpr char WIFI_SSID[] = "THE MOODS";
+constexpr char WIFI_PASSWORD[] = "xincamon";
 constexpr char DEVICE_UID[] = "DEV-FEEDER-001";
 constexpr char POND_ID[] = "208cf3b7-a60f-4c83-83b0-54d06fee3d97";
 constexpr char FIRMWARE_VERSION[] = "1.0.0";
