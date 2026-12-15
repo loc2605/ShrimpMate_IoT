@@ -38,10 +38,13 @@ constexpr int SERVO_RUN_SPEED = 180;              // Servo 360° quay đều c�
 constexpr uint32_t DEFAULT_MANUAL_FEED_MS = 5000; // Gõ 'r' trên Serial -> quay đều 5 giây rồi tự dừng
 
 // ===== MQTT: CẤU HÌNH KẾT NỐI SHRIMPMATE =====
+// Khi deploy lên Google Cloud VPS, đổi MQTT_HOST sang IP tĩnh của VPS và điền MQTT_USERNAME / MQTT_PASSWORD
 constexpr char WIFI_SSID[] = "The Moods";
 constexpr char WIFI_PASSWORD[] = "xincamon";
-constexpr char MQTT_HOST[] = "192.168.1.43"; // mqtt://192.168.1.43:1883
+constexpr char MQTT_HOST[] = "192.168.1.43"; // VD VPS: "34.124.xx.xx"
 constexpr uint16_t MQTT_PORT = 1883;
+constexpr char MQTT_USERNAME[] = "";         // VD VPS: "shrimpmate_iot"
+constexpr char MQTT_PASSWORD[] = "";         // Mật khẩu MQTT_ESP32_PASS trong .env.prod
 constexpr char MQTT_DEVICE_ID[] = "DEV-FEEDER-003";
 constexpr char MQTT_POND_ID[] = "a6c45aad-3481-4e5c-bbf7-79461d7ba027";
 constexpr char MQTT_TOPIC_TELEMETRY[] = "shrimpmate/telemetry/DEV-FEEDER-003";
@@ -359,7 +362,11 @@ void connectMqtt()
   lastMqttAttempt = millis();
   const String clientId = String(MQTT_DEVICE_ID) + "-" + String((uint32_t)ESP.getEfuseMac(), HEX);
   Serial.printf("[MQTT] Dang ket noi %s:%u...\n", MQTT_HOST, MQTT_PORT);
-  if (mqtt.connect(clientId.c_str()))
+  const bool hasAuth = strlen(MQTT_USERNAME) > 0;
+  const bool connected = hasAuth
+    ? mqtt.connect(clientId.c_str(), MQTT_USERNAME, MQTT_PASSWORD)
+    : mqtt.connect(clientId.c_str());
+  if (connected)
   {
     Serial.println("[MQTT] Da ket noi.");
     mqtt.subscribe(MQTT_TOPIC_FEEDER_CMD);
