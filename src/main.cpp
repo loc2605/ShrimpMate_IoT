@@ -37,21 +37,21 @@ constexpr uint32_t HEARTBEAT_INTERVAL_MS = 10000;
 constexpr int SERVO_RUN_SPEED = 180;              // Servo 360° quay đều cố định (0 hoặc 180 = nhanh, 130–150 = vừa)
 constexpr uint32_t DEFAULT_MANUAL_FEED_MS = 5000; // Gõ 'r' trên Serial -> quay đều 5 giây rồi tự dừng
 
-// ===== MQTT: CẤU HÌNH KẾT NỐI SHRIMPMATE =====
-// Khi deploy lên Google Cloud VPS, đổi MQTT_HOST sang IP tĩnh của VPS và điền MQTT_USERNAME / MQTT_PASSWORD
-constexpr char WIFI_SSID[] = "The Moods";
-constexpr char WIFI_PASSWORD[] = "xincamon";
-constexpr char MQTT_HOST[] = "192.168.1.43"; // VD VPS: "34.124.xx.xx"
-constexpr uint16_t MQTT_PORT = 1883;
-constexpr char MQTT_USERNAME[] = "";         // VD VPS: "shrimpmate_iot"
-constexpr char MQTT_PASSWORD[] = "";         // Mật khẩu MQTT_ESP32_PASS trong .env.prod
-constexpr char MQTT_DEVICE_ID[] = "DEV-FEEDER-003";
-constexpr char MQTT_POND_ID[] = "a6c45aad-3481-4e5c-bbf7-79461d7ba027";
-constexpr char MQTT_TOPIC_TELEMETRY[] = "shrimpmate/telemetry/DEV-FEEDER-003";
-constexpr char MQTT_TOPIC_HEARTBEAT[] = "shrimpmate/devices/DEV-FEEDER-003/heartbeat";
-constexpr char MQTT_TOPIC_FEEDER_CMD[] = "shrimpmate/devices/DEV-FEEDER-003/feeder/command";
-constexpr char MQTT_TOPIC_FEEDER_ACK[] = "shrimpmate/devices/DEV-FEEDER-003/feeder/ack";
-constexpr char MQTT_TOPIC_FEEDER_STATUS[] = "shrimpmate/devices/DEV-FEEDER-003/feeder/status";
+// ===== MQTT & WI-FI: CẤU HÌNH KẾT NỐI SHRIMPMATE =====
+// Đặt thông tin Wi-Fi & mật khẩu MQTT thật vào include/secrets.h (đã gitignore).
+// Khi build trên CI (không có secrets.h), firmware tự dùng include/secrets.example.h.
+#if defined(__has_include) && __has_include("secrets.h")
+#include "secrets.h"
+#else
+#include "secrets.example.h"
+#endif
+constexpr char MQTT_DEVICE_ID[] = "DEV-FEEDER-001";
+constexpr char MQTT_POND_ID[] = "1a6dd454-587f-48b9-ba25-2ab8c7a5b624";
+constexpr char MQTT_TOPIC_TELEMETRY[] = "shrimpmate/telemetry/DEV-FEEDER-001";
+constexpr char MQTT_TOPIC_HEARTBEAT[] = "shrimpmate/devices/DEV-FEEDER-001/heartbeat";
+constexpr char MQTT_TOPIC_FEEDER_CMD[] = "shrimpmate/devices/DEV-FEEDER-001/feeder/command";
+constexpr char MQTT_TOPIC_FEEDER_ACK[] = "shrimpmate/devices/DEV-FEEDER-001/feeder/ack";
+constexpr char MQTT_TOPIC_FEEDER_STATUS[] = "shrimpmate/devices/DEV-FEEDER-001/feeder/status";
 
 RTC_DS3231 rtc;
 OneWire oneWire(DS18B20_PIN);
