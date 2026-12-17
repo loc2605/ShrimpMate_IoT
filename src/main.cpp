@@ -34,8 +34,11 @@ constexpr uint8_t POT_NH3_PIN = 33;       // G33 (GPIO 33) - NH3 / Ammonia (0.01
 
 constexpr uint32_t SENSOR_INTERVAL_MS = 2000;
 constexpr uint32_t HEARTBEAT_INTERVAL_MS = 10000;
-constexpr int SERVO_RUN_SPEED = 180;              // Servo 360° quay đều cố định (0 hoặc 180 = nhanh, 130–150 = vừa)
-constexpr uint32_t DEFAULT_MANUAL_FEED_MS = 5000; // Gõ 'r' trên Serial -> quay đều 5 giây rồi tự dừng
+constexpr int SERVO_MIN_ANGLE = 10;
+constexpr int SERVO_MAX_ANGLE = 170;
+constexpr int SERVO_SWEEP_STEP_DEG = 4;
+constexpr uint32_t SERVO_SWEEP_INTERVAL_MS = 15;
+constexpr uint32_t DEFAULT_MANUAL_FEED_MS = 5000; // Gõ 'r' trên Serial -> quét liên tục 5 giây rồi tự dừng
 
 // ===== MQTT & WI-FI: CẤU HÌNH KẾT NỐI SHRIMPMATE =====
 // Đặt thông tin Wi-Fi & mật khẩu MQTT thật vào include/secrets.h (đã gitignore).
@@ -464,8 +467,8 @@ void stopSweep(const char *reason)
   if (feederServo.attached())
   {
     feederServo.write(servoAngle);
-    delay(50);
-    feederServo.detach(); // Ngắt hẳn xung PWM -> motor dừng tuyệt đối (cả 180° và 360°)
+    delay(150);
+    feederServo.detach(); // Ngắt hẳn xung PWM -> motor dừng tuyệt đối tại 90°
   }
   pinMode(SERVO_PIN, OUTPUT);
   digitalWrite(SERVO_PIN, LOW);
@@ -480,8 +483,8 @@ void startSweep(uint32_t durationSec, const String &recordId,
                 float targetAmountKg, float spreadRateKgPerMin)
 {
   sweeping = true;
-  servoAngle = SERVO_RUN_SPEED;
   sweepStartedMs = millis();
+  lastServoUpdate = sweepStartedMs;
   sweepDurationMs = (durationSec > 0) ? (durationSec * 1000UL) : DEFAULT_MANUAL_FEED_MS;
   activeRecordId = recordId;
   activeTargetAmountKg = targetAmountKg;
@@ -491,11 +494,14 @@ void startSweep(uint32_t durationSec, const String &recordId,
   {
     feederServo.setPeriodHertz(50);
     feederServo.attach(SERVO_PIN, 500, 2400);
+    servoAngle = 90;
+    sweepDirection = 1;
   }
-  feederServo.write(servoAngle); // Giữ cố định 1 mức tốc độ quay đều (không quét qua 90°)
+  feederServo.write(servoAngle);
   publishFeedStatus("running");
-  Serial.printf("[SERVO] Quay deu (speed=%d) %.2f kg trong %lu giay (recordId=%s)...\n",
-                servoAngle, targetAmountKg, static_cast<unsigned long>(sweepDurationMs / 1000UL),
+  Serial.printf("[SERVO] Quet lien tuc (%d-%d deg) %.2f kg trong %lu giay (recordId=%s)...\n",
+                SERVO_MIN_ANGLE, SERVO_MAX_ANGLE, targetAmountKg,
+                static_cast<unsigned long>(sweepDurationMs / 1000UL),
                 recordId.length() > 0 ? recordId.c_str() : "manual");
 }
 
@@ -505,7 +511,7 @@ void completeSweep()
   if (feederServo.attached())
   {
     feederServo.write(servoAngle);
-    delay(50);
+    delay(150);
     feederServo.detach(); // Ngắt PWM sau khi hoàn tất -> motor đứng im hoàn toàn
   }
   pinMode(SERVO_PIN, OUTPUT);
@@ -523,10 +529,29 @@ void updateSweep()
 {
   if (!sweeping)
     return;
-  // Giữ nguyên tốc độ cố định cho đến khi hết đúng thời gian yêu cầu -> tự dừng & detach
-  if (millis() - sweepStartedMs >= sweepDurationMs)
+
+  const uint32_t now = millis();
+  if (now - sweepStartedMs >= sweepDurationMs)
   {
     completeSweep();
+    return;
+  }
+
+  if (now - lastServoUpdate >= SERVO_SWEEP_INTERVAL_MS)
+  {
+    lastServoUpdate = now;
+    servoAngle += sweepDirection * SERVO_SWEEP_STEP_DEG;
+    if (servoAngle >= SERVO_MAX_ANGLE)
+    {
+      servoAngle = SERVO_MAX_ANGLE;
+      sweepDirection = -1;
+    }
+    else if (servoAngle <= SERVO_MIN_ANGLE)
+    {
+      servoAngle = SERVO_MIN_ANGLE;
+      sweepDirection = 1;
+    }
+    feederServo.write(servoAngle);
   }
 }
 
